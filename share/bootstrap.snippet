@@ -1,0 +1,316 @@
+# ==============================================================================
+# FORGE BOOTSTRAP (POSIX)
+# ==============================================================================
+# ~/.config/forge/bootstrap.snippet
+#
+# Regola importante:
+# questo file NON deve stampare su stdout durante il source.
+
+FORGE_CONF="${FORGE_CONF:-${HOME}/.config/forge/targets.conf}"
+FORGE_TEMPLATE_ROOT="${FORGE_TEMPLATE_ROOT:-${HOME}/.config/forge/templates}"
+
+fatal() {
+    printf '[-] FATAL: %s\n' "$*" >&2
+    exit 1
+}
+
+info() {
+    printf '[*] %s\n' "$*"
+}
+
+ok() {
+    printf '[+] %s\n' "$*"
+}
+
+warn() {
+    printf '[!] %s\n' "$*" >&2
+}
+
+require_cmd() {
+    command -v "$1" >/dev/null 2>&1 || fatal "comando mancante: $1"
+}
+
+forge_lower() {
+    printf '%s' "$1" | tr '[:upper:]' '[:lower:]'
+}
+
+forge_trim() {
+    _ft_x=$1
+
+    while [ -n "$_ft_x" ]; do
+        case "$_ft_x" in
+            [[:space:]]*) _ft_x=${_ft_x#?} ;;
+            *) break ;;
+        esac
+    done
+
+    while [ -n "$_ft_x" ]; do
+        case "$_ft_x" in
+            *[[:space:]]) _ft_x=${_ft_x%?} ;;
+            *) break ;;
+        esac
+    done
+
+    printf '%s' "$_ft_x"
+}
+
+forge_field() {
+    _ff_val=$(forge_trim "$1")
+
+    case "$_ff_val" in
+        none|NONE|None)
+            printf ''
+            ;;
+        *)
+            printf '%s' "$_ff_val"
+            ;;
+    esac
+}
+
+forge_require_safe_path() {
+    case "$1" in
+        ''|*..*) return 1 ;;
+        *[!A-Za-z0-9/._+-]*) return 1 ;;
+    esac
+    return 0
+}
+
+forge_require_arch() {
+    case "$1" in
+        ''|.|..|.*|-*) return 1 ;;
+        *[!A-Za-z0-9._-]*) return 1 ;;
+    esac
+    return 0
+}
+
+forge_normalize_dir() {
+    _nd_dir=$1
+    [ -n "$_nd_dir" ] || return 1
+
+    NORMALIZED_DIR=$(CDPATH= cd -- "$_nd_dir" 2>/dev/null && pwd) || return 1
+    [ -n "$NORMALIZED_DIR" ] || return 1
+    return 0
+}
+
+forge_image_project() {
+    _ip_raw=$1
+    IMAGE_PROJECT=$(forge_lower "$_ip_raw")
+
+    case "$IMAGE_PROJECT" in
+        ''|.|..|.*|-*) return 1 ;;
+        *[!a-z0-9._-]*) return 1 ;;
+    esac
+
+    return 0
+}
+
+forge_find_project_root() {
+    _fp_dir=${1:-$PWD}
+    PROJECT_ROOT=""
+
+    [ -n "$_fp_dir" ] || return 1
+
+    while [ "$_fp_dir" != "/" ]; do
+        if [ -f "$_fp_dir/.forge_target" ]; then
+            PROJECT_ROOT=$_fp_dir
+            return 0
+        fi
+        _fp_dir=$(dirname "$_fp_dir")
+    done
+
+    return 1
+}
+
+forge_load_target() {
+    _lt_arch=$1
+
+    TARGET_FOUND=0
+    T_WORKSPACE=""
+    T_TPL_BASE=""
+    T_APT=""
+    T_MOUNTS=""
+    T_CMAKE=""
+    T_DEPLOY=""
+    T_ARGS=""
+
+    [ -n "$_lt_arch" ] || return 1
+    [ -f "$FORGE_CONF" ] || return 1
+
+    while IFS=: read -r _lt_arch_field _lt_workspace _lt_tpl_base _lt_apt _lt_mounts _lt_cmake _lt_deploy _lt_args || [ -n "$_lt_arch_field" ]; do
+        _lt_arch_field=$(forge_trim "$_lt_arch_field")
+
+        case "$_lt_arch_field" in
+            ''|'#'*) continue ;;
+        esac
+
+        if [ "$_lt_arch_field" = "$_lt_arch" ]; then
+            TARGET_FOUND=1
+
+            T_WORKSPACE=$(forge_field "$_lt_workspace")
+            T_TPL_BASE=$(forge_field "$_lt_tpl_base")
+            T_APT=$(forge_field "$_lt_apt")
+            T_MOUNTS=$(forge_field "$_lt_mounts")
+            T_CMAKE=$(forge_field "$_lt_cmake")
+            T_DEPLOY=$(forge_field "$_lt_deploy")
+            T_ARGS=$(forge_field "$_lt_args")
+
+            return 0
+        fi
+    done < "$FORGE_CONF"
+
+    return 1
+}
+
+forge_pick_artifact() {
+    _pa_dir=$1
+    ARTIFACT_FILE=""
+
+    _pa_manifest="$_pa_dir/.forge_artifact"
+
+    if [ -f "$_pa_manifest" ]; then
+        _pa_name=$(head -n 1 "$_pa_manifest" 2>/dev/null)
+        _pa_name=$(forge_trim "$_pa_name")
+
+        case "$_pa_name" in
+            ''|.|..|/*|*/*)
+                :
+                ;;
+            *)
+                _pa_candidate="$_pa_dir/artifacts/$_pa_name"
+                if [ -f "$_pa_candidate" ]; then
+                    ARTIFACT_FILE=$_pa_candidate
+                    return 0
+                fi
+                ;;
+        esac
+    fi
+
+    _pa_count=0
+    for _pa_f in "$_pa_dir"/artifacts/*; do
+        [ -f "$_pa_f" ] || continue
+        _pa_count=$((_pa_count + 1))
+        [ -z "$ARTIFACT_FILE" ] && ARTIFACT_FILE=$_pa_f
+    done
+
+    [ "$_pa_count" -gt 0 ] || return 1
+
+    if [ "$_pa_count" -gt 1 ]; then
+        warn "più artifact in artifacts/; uso ${ARTIFACT_FILE##*/}. Scrivi .forge_artifact per scegliere esplicitamente."
+    fi
+
+    return 0
+}
+
+forge_safe_filename() {
+    _sf_in=$1
+    _sf_base=${_sf_in##*/}
+
+    SAFE_FILENAME=$(printf '%s' "$_sf_base" | LC_ALL=C tr -c 'A-Za-z0-9._-' '_')
+
+    case "$SAFE_FILENAME" in
+        ''|.*|-*) SAFE_FILENAME="artifact" ;;
+    esac
+
+    return 0
+}
+
+# ------------------------------------------------------------------------------
+# Caricamento ambiente
+# ------------------------------------------------------------------------------
+
+[ -f "$HOME/.env.posix" ] && . "$HOME/.env.posix"
+[ -f "$HOME/.env.local" ] && . "$HOME/.env.local"
+
+_forge_settings="${FORGE_SETTINGS:-${HOME}/.config/forge/settings.conf}"
+
+if [ ! -f "$_forge_settings" ]; then
+    fatal "configurazione mancante: $_forge_settings"
+fi
+
+. "$_forge_settings"
+unset _forge_settings
+
+# ------------------------------------------------------------------------------
+# Validazione variabili critiche
+# ------------------------------------------------------------------------------
+
+forge_require_safe_path "${FORGE_ROOT:-}" || fatal "FORGE_ROOT contiene caratteri non supportati"
+
+case "${FORGE_ROOT:-}" in
+    /*) ;;
+    *) fatal "FORGE_ROOT deve essere un percorso assoluto" ;;
+esac
+
+if [ -n "${FORGE_TEMPLATE_ROOT:-}" ] && ! forge_require_safe_path "$FORGE_TEMPLATE_ROOT"; then
+    fatal "FORGE_TEMPLATE_ROOT contiene caratteri non supportati"
+fi
+
+# ------------------------------------------------------------------------------
+# Fence / dependency guard
+# ------------------------------------------------------------------------------
+
+_fence_context() {
+    _fc_target=$1
+
+    [ -n "${FORGE_ROOT:-}" ] || return 1
+
+    _fc_root=${FORGE_ROOT%/}
+
+    case "$_fc_target" in
+        "$_fc_root"|$_fc_root/*)
+            return 0
+            ;;
+        *)
+            printf '[-] FATAL: Directory \"%s\" fuori dal Forge Root (%s).\n' "$_fc_target" "$FORGE_ROOT" >&2
+            return 1
+            ;;
+    esac
+}
+
+_fence_storage() {
+    _fs_dir=${1:-$PWD}
+
+    if [ ! -d "$_fs_dir/.cache" ]; then
+        printf '[-] FATAL: Area .cache mancante in %s.\n' "$_fs_dir" >&2
+        return 1
+    fi
+
+    return 0
+}
+
+_check_deps() {
+    for _cd_cmd in "$@"; do
+        command -v "$_cd_cmd" >/dev/null 2>&1 || fatal "comando mancante: $_cd_cmd"
+    done
+}
+
+# ------------------------------------------------------------------------------
+# UI opzionale
+# ------------------------------------------------------------------------------
+
+[ -f "${HOME}/.config/forge/ui.snippet" ] && . "${HOME}/.config/forge/ui.snippet"
+
+if [ -n "${F_INFO:-}" ]; then
+    info() {
+        printf '%b %s\n' "$F_INFO" "$*"
+    }
+fi
+
+if [ -n "${F_OK:-}" ]; then
+    ok() {
+        printf '%b %s\n' "$F_OK" "$*"
+    }
+fi
+
+if [ -n "${F_WARN:-}" ]; then
+    warn() {
+        printf '%b %s\n' "$F_WARN" "$*" >&2
+    }
+fi
+
+if [ -n "${F_ERR:-}" ]; then
+    fatal() {
+        printf '%b %s\n' "$F_ERR" "$*" >&2
+        exit 1
+    }
+fi

@@ -1,0 +1,177 @@
+#!/bin/sh
+# ==============================================================================
+# forge_new
+# ==============================================================================
+
+. "${HOME}/.config/forge/bootstrap.snippet"
+
+require_cmd cp
+require_cmd find
+require_cmd sed
+
+usage() {
+    printf '[-] Uso: forge_new <nome_progetto|.> <architettura> [mode: c|asm|dual-asm|bas|...]\n' >&2
+    exit 1
+}
+
+if [ -z "${1:-}" ] || [ -z "${2:-}" ]; then
+    usage
+fi
+
+PROJ_INPUT="$1"
+TARGET_ARCH="$2"
+MODE="${3:-c}"
+
+forge_require_arch "$TARGET_ARCH" || fatal "architettura '$TARGET_ARCH' non valida"
+
+# Il mode è validato dall'esistenza del template: aggiungere una directory
+# sotto share/templates/ estende forge senza toccare questo script.
+case "$MODE" in
+    ''|*[!A-Za-z0-9._-]*) fatal "modalità '$MODE' non valida" ;;
+esac
+
+forge_load_target "$TARGET_ARCH" || fatal "target '$TARGET_ARCH' non definito in $FORGE_CONF"
+
+[ -n "$T_WORKSPACE" ] || fatal "workspace non definito per '$TARGET_ARCH'"
+
+case "$T_WORKSPACE" in
+    ''|/*|*..*|*[!A-Za-z0-9/._+-]*)
+        fatal "workspace '$T_WORKSPACE' non valido"
+        ;;
+esac
+
+case "$T_TPL_BASE" in
+    *..*)
+        fatal "tpl_base '$T_TPL_BASE' non valido"
+        ;;
+esac
+
+TPL_ROOT="$FORGE_TEMPLATE_ROOT"
+TARGET_TPL="$TPL_ROOT/$TARGET_ARCH/$MODE"
+FALLBACK_TPL="$TPL_ROOT/$T_TPL_BASE/$MODE"
+
+if [ -d "$TARGET_TPL" ]; then
+    ACTIVE_TPL="$TARGET_TPL"
+elif [ -d "$FALLBACK_TPL" ]; then
+    ACTIVE_TPL="$FALLBACK_TPL"
+else
+    fatal "nessun template trovato per '$TARGET_ARCH/$MODE'"
+fi
+
+IMAGE_TARGET=$(forge_lower "$TARGET_ARCH")
+
+if [ "$PROJ_INPUT" = "." ]; then
+    forge_normalize_dir "$PWD" || fatal "directory corrente non valida"
+    WORK_DIR="$NORMALIZED_DIR"
+    PROJ_NAME="${WORK_DIR##*/}"
+
+    forge_require_safe_path "$WORK_DIR" || fatal "il percorso della directory corrente contiene caratteri non supportati"
+    forge_image_project "$PROJ_NAME" || fatal "il nome della directory corrente non è valido come progetto Forge"
+
+    info "Bonifica in corso..."
+
+    OLD_TARGET=""
+    if [ -f "$WORK_DIR/.forge_target" ]; then
+        OLD_TARGET=$(head -n 1 "$WORK_DIR/.forge_target" 2>/dev/null)
+        OLD_TARGET=$(forge_trim "$OLD_TARGET")
+
+        if ! forge_require_arch "$OLD_TARGET"; then
+            OLD_TARGET=""
+        fi
+    fi
+
+    if command -v podman >/dev/null 2>&1; then
+        if [ -n "$OLD_TARGET" ]; then
+            OLD_TARGET_IMAGE=$(forge_lower "$OLD_TARGET")
+            podman rmi -f "${FORGE_REGISTRY_NS:-localhost}/${FORGE_IMAGE_PREFIX:-forge-env}-${IMAGE_PROJECT}-${OLD_TARGET_IMAGE}:${FORGE_TAG_DEFAULT:-latest}" >/dev/null 2>&1 || true
+        fi
+
+        podman rmi -f "${FORGE_REGISTRY_NS:-localhost}/${FORGE_IMAGE_PREFIX:-forge-env}-${IMAGE_PROJECT}-${IMAGE_TARGET}:${FORGE_TAG_DEFAULT:-latest}" >/dev/null 2>&1 || true
+    fi
+
+    rm -rf -- "$WORK_DIR/src" "$WORK_DIR/artifacts" "$WORK_DIR/out" "$WORK_DIR/.cache"
+else
+    PROJ_NAME="$PROJ_INPUT"
+
+    case "$PROJ_NAME" in
+        ''|.|..|.*|-*)
+            fatal "nome progetto non valido"
+            ;;
+        *[!A-Za-z0-9._-]*)
+            fatal "nome progetto non valido: usare [A-Za-z0-9._-]"
+            ;;
+    esac
+
+    forge_image_project "$PROJ_NAME" || fatal "nome progetto non valido come immagine Forge"
+
+    [ -n "${FORGE_ROOT:-}" ] || fatal "FORGE_ROOT non definito"
+
+    forge_require_safe_path "$FORGE_ROOT" || fatal "FORGE_ROOT contiene caratteri non supportati"
+
+    case "$FORGE_ROOT" in
+        /*)
+            ;;
+        *)
+            fatal "FORGE_ROOT deve essere un percorso assoluto"
+            ;;
+    esac
+
+    WORK_DIR="$FORGE_ROOT/$T_WORKSPACE/$PROJ_NAME"
+
+    if [ -e "$WORK_DIR" ] || [ -L "$WORK_DIR" ]; then
+        fatal "la directory '$WORK_DIR' esiste già"
+    fi
+
+    mkdir -p -- "$WORK_DIR" || fatal "impossibile creare '$WORK_DIR'"
+fi
+
+info "Forgiatura '$PROJ_NAME' [$TARGET_ARCH | $MODE]"
+
+(cd "$ACTIVE_TPL" && cp -RP . "$WORK_DIR/") || fatal "copia del template fallita"
+
+rm -rf -- "$WORK_DIR/artifacts" "$WORK_DIR/out" "$WORK_DIR/.cache"
+rm -f -- "$WORK_DIR/.forge_artifact" "$WORK_DIR/.forge/image_tag" 2>/dev/null
+
+mkdir -p -- "$WORK_DIR/artifacts" "$WORK_DIR/out" "$WORK_DIR/.cache" "$WORK_DIR/src" || fatal "impossibile creare le directory di progetto"
+
+find "$WORK_DIR" -name .git -prune -o -type f -exec sh -c '
+    _proj="$1"
+    _arch="$2"
+    shift 2
+
+    for file do
+        sed -e "s|@PROJ_NAME@|$_proj|g" -e "s|@TARGET_ARCH@|$_arch|g" "$file" > "$file.tmp" &&
+        cat "$file.tmp" > "$file" &&
+        rm -f "$file.tmp" || exit 1
+    done
+' sh "$PROJ_NAME" "$TARGET_ARCH" {} + || fatal "sostituzione placeholder fallita"
+
+FORGE_EDITOR_SKEL="${FORGE_EDITOR_SKEL:-${HOME}/.config/forge/editor}"
+
+if [ -d "$FORGE_EDITOR_SKEL" ]; then
+    (cd "$FORGE_EDITOR_SKEL" && cp -RP . "$WORK_DIR/") || warn "copia editor skeleton fallita"
+    rm -f -- "$WORK_DIR/.forge_artifact" "$WORK_DIR/.forge/image_tag" 2>/dev/null
+fi
+
+cat <<EOF > "$WORK_DIR/Containerfile"
+FROM ${BASE_IMAGE:-base-debian-forge:latest}
+ENV DEBIAN_FRONTEND=noninteractive
+RUN if [ -n "$T_APT" ]; then apt-get update && apt-get install -y --no-install-recommends $T_APT && rm -rf /var/lib/apt/lists/*; fi
+WORKDIR /workspace
+EOF
+
+[ -f "$WORK_DIR/Containerfile" ] || fatal "impossibile scrivere Containerfile"
+
+printf '%s\n' "$TARGET_ARCH" > "$WORK_DIR/.forge_target" || fatal "impossibile scrivere .forge_target"
+
+if [ ! -f "$WORK_DIR/.containerignore" ]; then
+    printf 'artifacts/\nout/\n.cache/\n.git/\n' > "$WORK_DIR/.containerignore" 2>/dev/null || true
+fi
+
+_cd_dir="$HOME/.cache/forge"
+mkdir -p -- "$_cd_dir" 2>/dev/null || true
+
+CD_TARGET_FILE="${FORGE_CD_TARGET:-$_cd_dir/cd_target}"
+printf '%s\n' "$WORK_DIR" > "$CD_TARGET_FILE" 2>/dev/null || warn "impossibile scrivere $CD_TARGET_FILE"
+
+ok "Ambiente forgiato correttamente in: $WORK_DIR"

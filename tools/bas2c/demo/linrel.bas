@@ -1,0 +1,10 @@
+10 REM *** LINE relativa: poligono chiuso ***
+20 CLS
+30 COLOR 15
+40 PRINT "LINE relativa"
+50 PSET(150, 120), 14
+60 LINE -(520, 160), 10
+70 LINE -(560, 400), 11
+80 LINE -(200, 440), 12
+90 LINE -(150, 120), 13
+100 END

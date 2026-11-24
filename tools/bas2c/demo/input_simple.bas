@@ -1,0 +1,3 @@
+10 INPUT x
+20 PRINT "x="; x
+30 END

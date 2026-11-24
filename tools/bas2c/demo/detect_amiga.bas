@@ -1,0 +1,6 @@
+10 WINDOW 1, "titolo"
+20 PALETTE 0, 0, 0, 0
+30 SCREEN 1, 640, 256, 4, 2
+40 LINE -(100, 100), 3
+50 PRINT "ciao"
+60 END

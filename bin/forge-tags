@@ -1,0 +1,33 @@
+#!/bin/sh
+# ==============================================================================
+# forge-tags
+# ==============================================================================
+# Genera ctags nel progetto Forge corrente.
+
+. "${HOME}/.config/forge/bootstrap.snippet"
+
+forge_find_project_root "$PWD" || fatal "nessun progetto Forge trovato"
+
+forge_normalize_dir "$PROJECT_ROOT" || fatal "directory progetto non valida"
+ROOT=$NORMALIZED_DIR
+
+forge_require_safe_path "$ROOT" || fatal "percorso progetto non supportato"
+
+cd "$ROOT" || fatal "impossibile entrare in $ROOT"
+
+require_cmd ctags
+
+_dirs=""
+
+[ -d src ] && _dirs="$_dirs src"
+[ -d include ] && _dirs="$_dirs include"
+
+[ -n "$_dirs" ] || fatal "nessuna directory src/ o include/ trovata"
+
+# shellcheck disable=SC2086
+exec ctags -R \
+    --exclude=.cache \
+    --exclude=out \
+    --exclude=artifacts \
+    --exclude=.git \
+    $_dirs

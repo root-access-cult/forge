@@ -1,0 +1,11 @@
+10 LET X = 5
+20 IF X > 3 THEN
+30 PRINT "then-1"
+40 ELSE
+50 PRINT "else-1"
+60 END IF
+70 IF X > 100 THEN
+80 PRINT "non deve apparire"
+90 END IF
+100 PRINT "fatto"
+110 END

@@ -1,0 +1,23 @@
+#!/bin/sh
+# forge-editor-init: copia i file editor nel progetto Forge
+
+. "${HOME}/.config/forge/bootstrap.snippet"
+
+_target=${1:-$PWD}
+
+if [ -f "$_target" ]; then
+    _target=$(dirname "$_target")
+fi
+
+forge_find_project_root "$_target" || fatal "nessun progetto Forge trovato"
+
+forge_normalize_dir "$PROJECT_ROOT" || fatal "directory progetto non valida"
+ROOT=$NORMALIZED_DIR
+
+FORGE_EDITOR_SKEL="${FORGE_EDITOR_SKEL:-${HOME}/.config/forge/editor}"
+
+[ -d "$FORGE_EDITOR_SKEL" ] || fatal "editor skeleton mancante: $FORGE_EDITOR_SKEL"
+
+(cd "$FORGE_EDITOR_SKEL" && cp -RP . "$ROOT/") || fatal "copia editor skeleton fallita"
+
+ok "File editor copiati in $ROOT"

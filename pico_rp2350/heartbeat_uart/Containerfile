@@ -1,0 +1,6 @@
+FROM debian:trixie-slim
+RUN apt-get update && apt-get install -y build-essential cmake gcc-arm-none-eabi libnewlib-arm-none-eabi git python3 pkg-config libusb-1.0-0-dev
+RUN git clone --depth 1 https://github.com/raspberrypi/pico-sdk.git /opt/pico-sdk && cd /opt/pico-sdk && git submodule update --init
+ENV PICO_SDK_PATH=/opt/pico-sdk
+RUN git clone --depth 1 https://github.com/raspberrypi/picotool.git /opt/picotool && cd /opt/picotool && mkdir build && cd build && cmake -DPICO_SDK_PATH=/opt/pico-sdk .. && make -j$(nproc) && make install
+WORKDIR /workspace

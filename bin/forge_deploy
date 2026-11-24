@@ -1,0 +1,220 @@
+#!/bin/sh
+# ==============================================================================
+# forge_deploy — deployment generico
+# Uso: forge_deploy <percorso> [destinazione]
+#   destinazione: nome in destinations.conf (macpro|pizero|pico1|pico2|crt|...)
+#                 oppure architettura (x86_64|arm64|rp2350|...) per compatibilità
+# Override: FORGE_DEPLOY_DEST, FORGE_DEPLOY_HOST, FORGE_DEPLOY_KEEP_TMP,
+#           FORGE_DEPLOY_TTY, FORGE_HOST_CMD_PREFIX, FORGE_BOOTSEL_CMD
+# ==============================================================================
+. "${HOME}/.config/forge/bootstrap.snippet"
+
+: "${FORGE_SFTP_TMP:=/tmp/forge-deploy}"
+: "${FORGE_ADB_TMP:=/data/local/tmp}"
+: "${FORGE_LOCAL_BIN:=$HOME/.local/bin}"
+: "${FORGE_SSH_TIMEOUT:=10}"
+: "${FORGE_SSH_ALIVE:=15}"
+: "${FORGE_SSH_ALIVE_MAX:=3}"
+: "${FORGE_SSH_BATCHMODE:=yes}"
+# shellcheck disable=SC2086
+SSH_OPTS="-o ConnectTimeout=$FORGE_SSH_TIMEOUT -o ServerAliveInterval=$FORGE_SSH_ALIVE -o ServerAliveCountMax=$FORGE_SSH_ALIVE_MAX -o BatchMode=$FORGE_SSH_BATCHMODE"
+: "${FORGE_OPENOCD_CFG_DIR:=$FORGE_ROOT/pico_cluster/config}"
+
+for _v in "$FORGE_SFTP_TMP" "$FORGE_ADB_TMP" "$FORGE_LOCAL_BIN"; do
+    forge_require_safe_path "$_v" || fatal "percorso non sicuro: $_v"
+    case "$_v" in /*) ;; *) fatal "percorso non assoluto: $_v" ;; esac
+done
+
+_ttyflag() { if [ -n "${FORGE_DEPLOY_TTY:-}" ] || [ -t 0 ]; then printf -- '-t'; fi; }
+_cleanup() { [ -n "${FORGE_DEPLOY_KEEP_TMP:-}" ] || ssh $SSH_OPTS -q "$1" "rm -rf $2" >/dev/null 2>&1 || true; }
+
+# ---------- driver: locale ----------
+_driver_local() {
+    _file=$1; _act=$2
+    forge_safe_filename "$_file"; _bin=$SAFE_FILENAME
+    require_cmd cp
+    info "[locale] Installazione in $FORGE_LOCAL_BIN/$_bin"
+    mkdir -p "$FORGE_LOCAL_BIN" || fatal "impossibile creare $FORGE_LOCAL_BIN"
+    cp -- "$_file" "$FORGE_LOCAL_BIN/$_bin" || fatal "copia fallita"
+    chmod +x "$FORGE_LOCAL_BIN/$_bin" || fatal "chmod fallito"
+    ok "Installato: $FORGE_LOCAL_BIN/$_bin"
+    [ "$_act" = exec ] || return 0
+    info "[locale] Esecuzione..."
+    "$FORGE_LOCAL_BIN/$_bin" || fatal "esecuzione fallita"
+}
+
+# ---------- driver: CRT / display ----------
+_driver_crt() {
+    _file=$1
+    forge_safe_filename "$_file"; _bin=$SAFE_FILENAME
+    mkdir -p "$FORGE_LOCAL_BIN" || fatal "impossibile creare $FORGE_LOCAL_BIN"
+    cp -- "$_file" "$FORGE_LOCAL_BIN/$_bin" && chmod +x "$FORGE_LOCAL_BIN/$_bin" || fatal "installazione fallita"
+    info "[CRT] driver=${FORGE_CRT_DRIVER:-x11} display=${FORGE_CRT_DISPLAY:-:0}"
+    DISPLAY="${FORGE_CRT_DISPLAY:-:0}" \
+    SDL_VIDEODRIVER="${FORGE_CRT_DRIVER:-x11}" \
+    SDL_RENDER_SCALE_QUALITY="${FORGE_CRT_SCALE_QUALITY:-0}" \
+    FORGE_FULLSCREEN="${FORGE_CRT_FULLSCREEN:-1}" \
+        "$FORGE_LOCAL_BIN/$_bin" || fatal "esecuzione sul CRT fallita"
+}
+
+# ---------- driver: ssh/scp ----------
+_driver_sftp_ssh() {
+    _file=$1; _host=$2
+    forge_safe_filename "$_file"; _bin=$SAFE_FILENAME
+    _dir="${FORGE_SFTP_TMP}-$$"; _rem="$_dir/$_bin"
+    forge_require_safe_path "$_rem" || fatal "percorso remoto non sicuro"
+    require_cmd ssh; require_cmd scp
+    info "[ssh] Deploy verso $_host..."
+    ssh $SSH_OPTS -q "$_host" "mkdir -p $_dir" || fatal "directory remota non creata"
+    scp $SSH_OPTS -q -- "$_file" "$_host:$_rem" || { _cleanup "$_host" "$_dir"; fatal "upload fallito"; }
+    _cmd="$_rem"
+    [ -n "${FORGE_HOST_CMD_PREFIX:-}" ] && _cmd="$FORGE_HOST_CMD_PREFIX $_rem"
+    _st=0
+    ssh $(_ttyflag) $SSH_OPTS -q "$_host" "chmod +x $_rem && printf '[*] Esecuzione...\n' && $_cmd" || _st=$?
+    _cleanup "$_host" "$_dir"
+    [ "$_st" -eq 0 ] || fatal "esecuzione remota fallita"
+}
+
+# ---------- driver: adb ----------
+_driver_adb() {
+    _file=$1; _host=$2
+    forge_safe_filename "$_file"; _bin=$SAFE_FILENAME
+    _rem="$FORGE_ADB_TMP/$_bin"
+    forge_require_safe_path "$_rem" || fatal "percorso ADB non sicuro"
+    require_cmd adb
+    info "[adb] Push verso ${_host:-device}..."
+    if [ -n "$_host" ]; then
+        adb connect "$_host" >/dev/null 2>&1 || true
+        case "$_host" in *:*) ANDROID_SERIAL="$_host"; export ANDROID_SERIAL ;; esac
+    fi
+    adb shell "mkdir -p $FORGE_ADB_TMP" >/dev/null 2>&1 || fatal "directory ADB non creata"
+    adb push "$_file" "$_rem" >/dev/null || fatal "adb push fallito"
+    _st=0
+    adb shell "chmod +x $_rem && $_rem; exit \$?" || _st=$?
+    [ -n "${FORGE_DEPLOY_KEEP_TMP:-}" ] || adb shell "rm -f $_rem" >/dev/null 2>&1 || true
+    [ "$_st" -eq 0 ] || fatal "esecuzione ADB fallita"
+}
+
+# ---------- driver: BOOTSEL + picotool ----------
+_driver_bootsel() {
+    _file=$1; _host=$2
+    forge_safe_filename "$_file"; _bin=$SAFE_FILENAME
+    _dir="${FORGE_SFTP_TMP}-$$"; _rem="$_dir/$_bin"
+    forge_require_safe_path "$_rem" || fatal "percorso remoto non sicuro"
+    require_cmd ssh; require_cmd scp
+    info "[bootsel] Flash via picotool su $_host..."
+    ssh $SSH_OPTS -q "$_host" "mkdir -p $_dir" || fatal "directory remota non creata"
+    scp $SSH_OPTS -q -- "$_file" "$_host:$_rem" || { _cleanup "$_host" "$_dir"; fatal "upload fallito"; }
+    # forzatura hardware opzionale (GPIO RUN/CS) — softcoded, default assente
+    if [ -n "${FORGE_BOOTSEL_CMD:-}" ]; then
+        info "[bootsel] Forzatura BOOTROM: $FORGE_BOOTSEL_CMD"
+        ssh $(_ttyflag) $SSH_OPTS -q "$_host" "$FORGE_BOOTSEL_CMD" || warn "forzatura BOOTSEL fallita, continuo"
+    fi
+    _st=0
+    ssh $(_ttyflag) $SSH_OPTS -q "$_host" "sudo picotool load -x $_rem && sudo picotool reboot" || _st=$?
+    _cleanup "$_host" "$_dir"
+    [ "$_st" -eq 0 ] || fatal "flash Bootsel fallito"
+}
+
+# ---------- driver: OpenOCD (cfg spedito insieme all'artifact) ----------
+_driver_openocd() {
+    _file=$1; _host=$2; _cfgname=$3
+    forge_safe_filename "$_file"; _bin=$SAFE_FILENAME
+    _dir="${FORGE_SFTP_TMP}-$$"; _rem="$_dir/$_bin"
+    forge_require_safe_path "$_rem" || fatal "percorso remoto non sicuro"
+    require_cmd ssh; require_cmd scp
+
+    _cfglocal="$FORGE_OPENOCD_CFG_DIR/${_cfgname}.cfg"
+    [ -f "$_cfglocal" ] || fatal "cfg OpenOCD mancante: $_cfglocal"
+    _cfgrem="$_dir/${_cfgname}.cfg"
+
+    info "[openocd] Flash via $_host con cfg ${_cfgname}.cfg..."
+    ssh $SSH_OPTS -q "$_host" "mkdir -p $_dir" || fatal "directory remota non creata"
+    scp $SSH_OPTS -q -- "$_file" "$_host:$_rem" || { _cleanup "$_host" "$_dir"; fatal "upload artifact fallito"; }
+    scp $SSH_OPTS -q -- "$_cfglocal" "$_host:$_cfgrem" || { _cleanup "$_host" "$_dir"; fatal "upload cfg fallito"; }
+
+    if ! ssh $(_ttyflag) $SSH_OPTS -q "$_host" "sudo openocd -f $_cfgrem -c 'program $_rem verify reset exit'"; then
+        _cleanup "$_host" "$_dir"; fatal "flash OpenOCD fallito"
+    fi
+
+    case "$_cfgname" in
+        cluster_master)
+            if [ -n "${FORGE_TELEMETRY_LOG:-}" ] && forge_require_safe_path "$FORGE_TELEMETRY_LOG"; then
+                info "[openocd] Aggancio telemetria semihosting..."
+                ssh $(_ttyflag) $SSH_OPTS -q "$_host" "tail -f $FORGE_TELEMETRY_LOG"
+            fi ;;
+    esac
+    _cleanup "$_host" "$_dir"
+}
+
+# ==============================================================================
+# Risoluzione: progetto -> artifact -> destinazione -> driver
+# ==============================================================================
+[ -n "${1:-}" ] || { printf '[-] Uso: forge_deploy <percorso> [destinazione]\n' >&2; exit 1; }
+forge_normalize_dir "$1" || fatal "directory non trovata"
+ABS_DIR=$NORMALIZED_DIR
+[ -d "$ABS_DIR/artifacts" ] || fatal "directory artifacts/ mancante"
+
+ARCH=${3:-}
+if [ -z "$ARCH" ]; then
+    [ -f "$ABS_DIR/.forge_target" ] || fatal ".forge_target assente"
+    ARCH=$(forge_trim "$(head -n 1 "$ABS_DIR/.forge_target")")
+fi
+forge_require_arch "$ARCH" || fatal "architettura '$ARCH' non valida"
+forge_load_target "$ARCH" || fatal "target '$ARCH' non configurato"
+
+forge_pick_artifact "$ABS_DIR" || fatal "nessun artifact in artifacts/"
+FILE=$ARTIFACT_FILE
+case "$FILE" in *:*) fatal "path artifact con ':' non supportato da scp" ;; esac
+info "Artifact: ${FILE##*/}  [arch: $ARCH]"
+
+DEST=${2:-${FORGE_DEPLOY_DEST:-}}
+if [ -z "$DEST" ]; then
+    case "$(forge_lower "$ARCH")" in
+        x86|x86_64)                  DEST=${FORGE_X86_DEST:-macpro} ;;
+        arm64|arm32|riscv)           DEST=pizero ;;
+        rp2040)                      DEST=pico1 ;;
+        rp2350|pico-cluster)         DEST=pico2 ;;
+        android)                     DEST=android ;;
+        *)                           DEST="" ;;
+    esac
+fi
+[ -n "$DEST" ] || fatal "destinazione non determinata per '$ARCH'"
+
+D_DRIVER=""; D_HOST=""; D_ACT=""; D_ARGS=""
+if [ -f "$FORGE_DEST_CONF" ]; then
+    _line=$(grep -E "^${DEST}:" "$FORGE_DEST_CONF" 2>/dev/null | head -n 1)
+    if [ -n "$_line" ]; then
+        D_DRIVER=$(printf '%s' "$_line" | cut -d: -f2)
+        D_HOST=$(printf '%s' "$_line" | cut -d: -f3)
+        D_ACT=$(printf '%s' "$_line" | cut -d: -f4)
+        D_ARGS=$(printf '%s' "$_line" | cut -d: -f5)
+    fi
+fi
+# fallback: nessuna tabella -> comportamento storico per architettura
+if [ -z "$D_DRIVER" ]; then
+    D_DRIVER=$T_DEPLOY; D_ACT=exec; D_ARGS=$T_ARGS
+    case "$(forge_lower "$ARCH")" in
+        x86|x86_64)          D_HOST=${MACPRO_HOST:-} ;;
+        arm64|arm32|riscv)   D_HOST=${PIZERO_HOST:-} ;;
+        rp2040|rp2350|pico-cluster) D_HOST=${PIZERO_HOST:-} ;;
+        android)             D_HOST=${ANDROID_NODE:-} ;;
+    esac
+fi
+[ -n "${FORGE_DEPLOY_HOST:-}" ] && D_HOST=$FORGE_DEPLOY_HOST
+[ "$D_HOST" = "-" ] && D_HOST=""
+[ "$D_ARGS" = "-" ] && D_ARGS=""
+[ -n "$D_DRIVER" ] || fatal "driver non determinato per destinazione '$DEST'"
+
+info "Destinazione: $DEST  driver=$D_DRIVER  host=${D_HOST:-locale}"
+case "$D_DRIVER" in
+    local)   _driver_local   "$FILE" "$D_ACT" ;;
+    crt)     _driver_crt     "$FILE" ;;
+    sftp)    [ -n "$D_HOST" ] || fatal "host mancante per '$DEST'"; _driver_sftp_ssh "$FILE" "$D_HOST" ;;
+    adb)     _driver_adb     "$FILE" "$D_HOST" ;;
+    bootsel) [ -n "$D_HOST" ] || fatal "host mancante per '$DEST'"; _driver_bootsel "$FILE" "$D_HOST" ;;
+    openocd) [ -n "$D_HOST" ] || fatal "host mancante per '$DEST'"
+             _driver_openocd "$FILE" "$D_HOST" "${D_ARGS:-$(forge_lower "$ARCH")}" ;;
+    *)       fatal "driver '$D_DRIVER' sconosciuto" ;;
+esac
+ok "Deploy completato su $DEST"

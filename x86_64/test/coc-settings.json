@@ -1,0 +1,18 @@
+{
+  "clangd.path": "/home/player/.local/bin/forge-clangd",
+  "clangd.enabled": true,
+  "clangd.disableDiagnostics": false,
+  "suggest.autoTrigger": "always",
+  "suggest.noselect": false,
+  "suggest.floatEnable": false,
+  "suggest.enablePreview": false,
+  "coc.preferences.formatOnSave": false,
+  "snippets.priority": 90,
+  "languageserver": {
+    "asm": {
+      "command": "/home/player/.local/bin/asm-lsp",
+      "filetypes": ["asm"],
+      "rootPatterns": [".forge_target", ".git", "compile_commands.json"]
+    }
+  }
+}

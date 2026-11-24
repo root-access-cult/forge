@@ -1,0 +1,3 @@
+FROM localhost/base-debian-forge:latest
+RUN apt-get update && apt-get install -y gcc-arm64-linux-gnu
+WORKDIR /workspace

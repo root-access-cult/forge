@@ -1,0 +1,3 @@
+/tmp/build/CMakeFiles/crt_test_gpu.dir
+/tmp/build/CMakeFiles/edit_cache.dir
+/tmp/build/CMakeFiles/rebuild_cache.dir

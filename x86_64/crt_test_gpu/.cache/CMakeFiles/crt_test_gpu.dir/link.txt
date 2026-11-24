@@ -1,0 +1,1 @@
+/usr/bin/cc -Wl,--dependency-file=CMakeFiles/crt_test_gpu.dir/link.d CMakeFiles/crt_test_gpu.dir/main.c.o -o /workspace/out/crt_test_gpu  -ldrm

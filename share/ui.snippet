@@ -1,0 +1,48 @@
+# ==============================================================================
+# FORGE UI
+# ==============================================================================
+
+if [ -t 1 ]; then
+    F_C_RESET='\033[0m'
+    F_C_GREEN='\033[32m'
+    F_C_RED='\033[31m'
+    F_C_CYAN='\033[36m'
+    F_C_YELLOW='\033[33m'
+else
+    F_C_RESET=''
+    F_C_GREEN=''
+    F_C_RED=''
+    F_C_CYAN=''
+    F_C_YELLOW=''
+fi
+
+F_OK="${F_C_GREEN}[✓]${F_C_RESET}"
+F_ERR="${F_C_RED}[!]${F_C_RESET}"
+F_INFO="${F_C_CYAN}[*]${F_C_RESET}"
+F_WARN="${F_C_YELLOW}[!]${F_C_RESET}"
+
+f_log() {
+    printf '%b %s\n' "$F_INFO" "$*"
+}
+
+f_ok() {
+    printf '%b %s\n' "$F_OK" "$*"
+}
+
+f_err() {
+    printf '%b %s\n' "$F_ERR" "$*" >&2
+}
+
+f_warn() {
+    printf '%b %s\n' "$F_WARN" "$*" >&2
+}
+
+f_confirm() {
+    printf '%b %s [y/N]: ' "$F_INFO" "$1"
+    read -r _resp
+
+    case "$_resp" in
+        [Yy]*) return 0 ;;
+        *) return 1 ;;
+    esac
+}

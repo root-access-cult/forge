@@ -1,0 +1,6 @@
+/artifacts/
+/out/
+/.cache/
+/tags
+/compile_commands.json
+/.forge/image_tag

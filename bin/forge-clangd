@@ -1,0 +1,128 @@
+#!/bin/sh
+# ==============================================================================
+# forge-clangd
+# ==============================================================================
+# Wrapper LSP per progetti Forge.
+# Fa girare clangd dentro il container Podman del progetto corrente.
+#
+# Uso:
+#   forge-clangd
+#
+# Vim/Coc/LSP lo userà come comando clangd.
+
+. "${HOME}/.config/forge/bootstrap.snippet"
+
+if ! forge_find_project_root "$PWD"; then
+    printf '[-] forge-clangd: nessun progetto Forge trovato\n' >&2
+    exit 1
+fi
+
+forge_normalize_dir "$PROJECT_ROOT" || {
+    printf '[-] forge-clangd: directory progetto non valida\n' >&2
+    exit 1
+}
+
+ROOT=$NORMALIZED_DIR
+
+forge_require_safe_path "$ROOT" || {
+    printf '[-] forge-clangd: percorso progetto non supportato\n' >&2
+    exit 1
+}
+
+[ -f "$ROOT/.forge_target" ] || {
+    printf '[-] forge-clangd: .forge_target mancante\n' >&2
+    exit 1
+}
+
+TARGET_ARCH=$(head -n 1 "$ROOT/.forge_target" 2>/dev/null)
+TARGET_ARCH=$(forge_trim "$TARGET_ARCH")
+
+forge_require_arch "$TARGET_ARCH" || {
+    printf '[-] forge-clangd: architettura non valida\n' >&2
+    exit 1
+}
+
+forge_load_target "$TARGET_ARCH" || {
+    printf '[-] forge-clangd: target \"%s\" non configurato\n' "$TARGET_ARCH" >&2
+    exit 1
+}
+
+IMAGE_TAG=""
+
+if [ -f "$ROOT/.forge/image_tag" ]; then
+    IMAGE_TAG=$(head -n 1 "$ROOT/.forge/image_tag" 2>/dev/null)
+    IMAGE_TAG=$(forge_trim "$IMAGE_TAG")
+fi
+
+if [ -z "$IMAGE_TAG" ]; then
+    PROJECT_NAME=${ROOT##*/}
+
+    forge_image_project "$PROJECT_NAME" || {
+        printf '[-] forge-clangd: nome progetto non valido\n' >&2
+        exit 1
+    }
+
+    IMAGE_TARGET=$(forge_lower "$TARGET_ARCH")
+    IMAGE_TAG="${FORGE_REGISTRY_NS:-localhost}/${FORGE_IMAGE_PREFIX:-forge-env}-${IMAGE_PROJECT}-${IMAGE_TARGET}:${FORGE_TAG_DEFAULT:-latest}"
+fi
+
+command -v podman >/dev/null 2>&1 || {
+    printf '[-] forge-clangd: podman non installato\n' >&2
+    exit 1
+}
+
+podman image exists "$IMAGE_TAG" 2>/dev/null || {
+    printf '[-] forge-clangd: immagine %s non trovata; esegui pd_compile\n' "$IMAGE_TAG" >&2
+    exit 1
+}
+
+IMAGE_TARGET=$(forge_lower "$TARGET_ARCH")
+CACHE_DIR="$ROOT/.cache/$IMAGE_TARGET"
+
+forge_require_safe_path "$CACHE_DIR" || {
+    printf '[-] forge-clangd: percorso cache non supportato\n' >&2
+    exit 1
+}
+
+mkdir -p "$CACHE_DIR" 2>/dev/null
+
+MOUNTS="-v $ROOT:/workspace:Z"
+MOUNTS="$MOUNTS -v $CACHE_DIR:/tmp/build:Z"
+
+case "$T_MOUNTS" in
+    PICO_SDK)
+        if [ -n "${PICO_SDK_PATH:-}" ] && [ -d "${PICO_SDK_PATH}" ] && forge_require_safe_path "$PICO_SDK_PATH"; then
+            MOUNTS="$MOUNTS -v $PICO_SDK_PATH:/opt/pico-sdk:ro -e PICO_SDK_PATH=/opt/pico-sdk"
+        else
+            warn "forge-clangd: PICO_SDK_PATH non definito, mancante o non sicuro"
+        fi
+        ;;
+
+    ANDROID_SDK)
+        if [ -n "${ANDROID_HOME:-}" ] && [ -d "${ANDROID_HOME}" ] && forge_require_safe_path "$ANDROID_HOME"; then
+            MOUNTS="$MOUNTS -v $ANDROID_HOME:/opt/android-sdk:ro -e ANDROID_HOME=/opt/android-sdk"
+        else
+            warn "forge-clangd: ANDROID_HOME non definito, mancante o non sicuro"
+        fi
+
+        if [ -n "${ANDROID_NDK_HOME:-}" ] && [ -d "${ANDROID_NDK_HOME}" ] && forge_require_safe_path "$ANDROID_NDK_HOME"; then
+            MOUNTS="$MOUNTS -v $ANDROID_NDK_HOME:/opt/android-ndk:ro -e ANDROID_NDK_HOME=/opt/android-ndk"
+        else
+            warn "forge-clangd: ANDROID_NDK_HOME non definito, mancante o non sicuro"
+        fi
+        ;;
+esac
+
+# shellcheck disable=SC2086
+exec podman run \
+    --rm \
+    -i \
+    --network host \
+    --userns=keep-id \
+    --entrypoint clangd \
+    $MOUNTS \
+    "$IMAGE_TAG" \
+    --compile-commands-dir=/workspace \
+    --query-driver='/usr/bin/*' \
+    --background-index \
+    "$@"

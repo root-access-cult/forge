@@ -1,0 +1,9 @@
+10 PRINT "=== FOR/NEXT + GOSUB ==="
+20 FOR I = 1 TO 3
+30 PRINT "iter "; I
+40 GOSUB 100
+50 NEXT I
+60 PRINT "fine"
+70 END
+100 PRINT "  dentro sub, I="; I
+110 RETURN

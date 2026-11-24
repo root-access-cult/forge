@@ -1,0 +1,1 @@
+/usr/bin/cc -Wl,--dependency-file=CMakeFiles/firmware.dir/link.d CMakeFiles/firmware.dir/main.c.o -o firmware

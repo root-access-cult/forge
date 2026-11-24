@@ -1,0 +1,39 @@
+#!/bin/sh
+# ==============================================================================
+# pd_build_env
+# ==============================================================================
+
+. "${HOME}/.config/forge/bootstrap.snippet"
+
+require_cmd podman
+
+forge_normalize_dir "${1:-$PWD}" || fatal "directory non valida"
+PROJECT_DIR="$NORMALIZED_DIR"
+
+forge_require_safe_path "$PROJECT_DIR" || fatal "percorso progetto non supportato: usare percorsi senza spazi o caratteri speciali"
+
+PROJECT_NAME="${PROJECT_DIR##*/}"
+forge_image_project "$PROJECT_NAME" || fatal "nome progetto non valido"
+
+[ -f "$PROJECT_DIR/Containerfile" ] || fatal "Containerfile del progetto non trovato in $PROJECT_DIR"
+[ -f "$PROJECT_DIR/.forge_target" ] || fatal ".forge_target mancante: esegui forge_new o rigenera il progetto"
+
+TARGET_ARCH=$(head -n 1 "$PROJECT_DIR/.forge_target" 2>/dev/null)
+TARGET_ARCH=$(forge_trim "$TARGET_ARCH")
+
+[ -n "$TARGET_ARCH" ] || fatal ".forge_target vuoto"
+forge_require_arch "$TARGET_ARCH" || fatal "architettura non valida"
+
+IMAGE_TARGET=$(forge_lower "$TARGET_ARCH")
+IMAGE_TAG="${FORGE_REGISTRY_NS:-localhost}/${FORGE_IMAGE_PREFIX:-forge-env}-${IMAGE_PROJECT}-${IMAGE_TARGET}:${FORGE_TAG_DEFAULT:-latest}"
+
+info "Costruzione ambiente minimo per $PROJECT_NAME: $IMAGE_TAG..."
+
+if ( cd -- "$PROJECT_DIR" && podman build --network host -t "$IMAGE_TAG" -f Containerfile . ); then
+    mkdir -p "$PROJECT_DIR/.forge" 2>/dev/null || true
+    printf '%s\n' "$IMAGE_TAG" > "$PROJECT_DIR/.forge/image_tag" 2>/dev/null || true
+
+    ok "Ambiente minimo forgiato correttamente."
+else
+    fatal "errore durante la build dell'ambiente"
+fi

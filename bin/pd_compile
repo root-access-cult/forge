@@ -1,0 +1,74 @@
+#!/bin/sh
+. "${HOME}/.config/forge/bootstrap.snippet"
+require_cmd podman
+forge_normalize_dir "${1:-$PWD}" || fatal "directory non valida"
+ABS_DIR="$NORMALIZED_DIR"
+forge_require_safe_path "$ABS_DIR" || fatal "percorso non supportato"
+if command -v _fence_context >/dev/null 2>&1; then
+_fence_context "$ABS_DIR" || fatal "fence fallito"
+fi
+[ -f "$ABS_DIR/.forge_target" ] || fatal ".forge_target mancante"
+TARGET_ARCH=$(head -n 1 "$ABS_DIR/.forge_target")
+TARGET_ARCH=$(forge_trim "$TARGET_ARCH")
+[ -n "$TARGET_ARCH" ] || fatal ".forge_target vuoto"
+forge_require_arch "$TARGET_ARCH" || fatal "architettura non valida"
+forge_load_target "$TARGET_ARCH" || fatal "target non configurato"
+PROJECT_NAME="${ABS_DIR##*/}"
+forge_image_project "$PROJECT_NAME" || fatal "nome non valido"
+IMAGE_TARGET=$(forge_lower "$TARGET_ARCH")
+PROJ_TAG="${FORGE_REGISTRY_NS:-localhost}/${FORGE_IMAGE_PREFIX:-forge-env}-${IMAGE_PROJECT}-${IMAGE_TARGET}:${FORGE_TAG_DEFAULT:-latest}"
+[ -f "$ABS_DIR/Containerfile" ] || fatal "Containerfile mancante"
+if ! podman image exists "$PROJ_TAG"; then
+info "Costruzione ambiente isolato per $PROJECT_NAME..."
+podman build --network host -t "$PROJ_TAG" -f "$ABS_DIR/Containerfile" "$ABS_DIR" || fatal "build ambiente fallita"
+fi
+if [ -f "$ABS_DIR/src/CMakeLists.txt" ]; then BUILD_MODE=cmake; CMAKE_SRC_DIR=/workspace/src
+elif [ -f "$ABS_DIR/CMakeLists.txt" ]; then BUILD_MODE=cmake; CMAKE_SRC_DIR=/workspace
+elif [ -f "$ABS_DIR/src/build.sh" ]; then BUILD_MODE=shell
+else fatal "nessun sistema di build riconosciuto"; fi
+CACHE_DIR="$ABS_DIR/.cache/$IMAGE_TARGET"
+rm -f -- "$ABS_DIR/compile_commands.json"
+rm -rf -- "$ABS_DIR/artifacts"
+mkdir -p -- "$CACHE_DIR" "$ABS_DIR/artifacts" "$ABS_DIR/out" "$ABS_DIR/.forge" || fatal "prep directory fallita"
+printf '%s\n' "$PROJ_TAG" > "$ABS_DIR/.forge/image_tag" || true
+: "${FORGE_JOBS:=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}"
+case "$FORGE_JOBS" in ''|*[!0-9]*) fatal "FORGE_JOBS non valido";; esac
+set -- podman run --rm --network host --userns=keep-id \
+-e "HOME=/tmp/build" \
+-v "$ABS_DIR:/workspace:Z" \
+-v "$CACHE_DIR:/tmp/build:Z"
+case "$T_MOUNTS" in
+PICO_SDK)
+[ -n "${PICO_SDK_PATH:-}" ] || fatal "PICO_SDK_PATH non definito"
+[ -d "$PICO_SDK_PATH" ] || fatal "PICO_SDK_PATH non esiste"
+set -- "$@" -v "$PICO_SDK_PATH:/opt/pico-sdk:ro" -e "PICO_SDK_PATH=/opt/pico-sdk"
+;;
+ANDROID_SDK)
+[ -n "${ANDROID_HOME:-}" ] || fatal "ANDROID_HOME non definito"
+[ -d "$ANDROID_HOME" ] || fatal "ANDROID_HOME non esiste"
+set -- "$@" -v "$ANDROID_HOME:/opt/android-sdk:ro" -e "ANDROID_HOME=/opt/android-sdk"
+if [ -n "${ANDROID_NDK_HOME:-}" ] && [ -d "$ANDROID_NDK_HOME" ]; then
+set -- "$@" -v "$ANDROID_NDK_HOME:/opt/android-ndk:ro" -e "ANDROID_NDK_HOME=/opt/android-ndk"
+fi
+;;
+esac
+_cmake_flags="$T_CMAKE"
+if [ "$T_MOUNTS" = "PICO_SDK" ]; then
+_cmake_flags=$(printf '%s' "$_cmake_flags" | sed 's|\$PICO_SDK_PATH|/opt/pico-sdk|g')
+fi
+if [ "$T_MOUNTS" = "ANDROID_SDK" ]; then
+_cmake_flags=$(printf '%s' "$_cmake_flags" | sed -e 's|\$ANDROID_HOME|/opt/android-sdk|g' -e 's|\$ANDROID_NDK_HOME|/opt/android-ndk|g')
+fi
+if [ "$BUILD_MODE" = cmake ]; then
+set -- "$@" -e "CMAKE_FLAGS=$_cmake_flags" -e "CMAKE_SRC_DIR=/workspace" "$PROJ_TAG" \
+sh -c 'set -e; cd /tmp/build; cmake -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_RUNTIME_OUTPUT_DIRECTORY=/workspace/artifacts -DCMAKE_LIBRARY_OUTPUT_DIRECTORY=/workspace/artifacts -DCMAKE_ARCHIVE_OUTPUT_DIRECTORY=/workspace/artifacts $CMAKE_FLAGS /workspace; cmake --build . --parallel '"$FORGE_JOBS"'; cp /tmp/build/compile_commands.json /workspace/compile_commands.json 2>/dev/null || true'
+else
+set -- "$@" "$PROJ_TAG" \
+sh -c 'set -e; cd /workspace; sh src/build.sh; _found=0; for f in out/*; do [ -f "$f" ] || continue; cp -- "$f" /workspace/artifacts/; _found=1; done; [ "$_found" -eq 1 ] || { printf "[-] nessun file finale in out/\n" >&2; exit 1; }'
+fi
+info "Compilazione -> $PROJECT_NAME [$TARGET_ARCH]"
+"$@" || fatal "compilazione fallita"
+_n=0
+for f in "$ABS_DIR"/artifacts/*; do [ -f "$f" ] || continue; _n=$((_n+1)); done
+[ "$_n" -gt 0 ] || fatal "nessun artifact prodotto"
+ok "Compilazione completata"

@@ -1,0 +1,8 @@
+FROM localhost/base-debian-forge:latest
+# Installa gli header DRM e pkg-config per la risoluzione dei path
+RUN apt-get update && apt-get install -y \
+    libdrm-dev \
+    pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /workspace
+

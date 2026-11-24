@@ -1,0 +1,17 @@
+#!/bin/sh
+# forge-project-root: stampa la root del progetto Forge corrente
+
+. "${HOME}/.config/forge/bootstrap.snippet"
+
+_target=${1:-$PWD}
+
+if [ -f "$_target" ]; then
+    _target=$(dirname "$_target")
+fi
+
+forge_find_project_root "$_target" || {
+    printf '[-] Nessun progetto Forge trovato\n' >&2
+    exit 1
+}
+
+printf '%s\n' "$PROJECT_ROOT"

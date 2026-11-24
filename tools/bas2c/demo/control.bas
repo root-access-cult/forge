@@ -1,0 +1,22 @@
+10 REM *** MOD + ON GOTO + WHILE/WEND ***
+20 CLS
+30 PRINT "10 MOD 3 ="; 10 MOD 3
+40 PRINT "17 MOD 5 ="; 17 MOD 5
+50 LET x = 2
+60 ON x GOTO 100, 200, 300
+70 PRINT "non qui"
+80 GOTO 400
+100 PRINT "ramo 1"
+110 GOTO 400
+200 PRINT "ramo 2 (x=2)"
+210 GOTO 400
+300 PRINT "ramo 3"
+310 GOTO 400
+400 LET n = 0
+410 LET i = 0
+420 WHILE i < 5
+430 n = n + i
+440 i = i + 1
+450 WEND
+460 PRINT "somma 0..4 ="; n
+470 END

@@ -1,0 +1,3 @@
+FROM base-debian-forge:latest
+RUN apt-get update && apt-get install -y cmake gcc-arm-none-eabi binutils-riscv64-unknown-elf build-essential && rm -rf /var/lib/apt/lists/*
+WORKDIR /workspace

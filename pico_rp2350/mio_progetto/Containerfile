@@ -1,0 +1,4 @@
+FROM localhost/base-debian-forge:latest
+ENV DEBIAN_FRONTEND=noninteractive
+RUN if [ -n "cmake gcc-arm-none-eabi binutils-riscv64-unknown-elf build-essential clangd" ]; then apt-get update && apt-get install -y --no-install-recommends cmake gcc-arm-none-eabi binutils-riscv64-unknown-elf build-essential clangd && rm -rf /var/lib/apt/lists/*; fi
+WORKDIR /workspace
