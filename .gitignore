@@ -1,5 +1,11 @@
-.DS_Store
-.venv/
-__pycache__/
+Repo esterni clonati (hanno il loro .git)
+pico_rp2040/debugprobe_custom_pico1/
+x86_64/llama.cpp/
+Build artifacts
+**/build/
+**/out/
+**/artifacts/
 *.o
-*.out
+*.elf
+*.bin
+*.uf2
