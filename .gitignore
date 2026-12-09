@@ -9,3 +9,5 @@ Build artifacts
 *.elf
 *.bin
 *.uf2
+pico_rp2040/
+pico_rp2350/pico_b_node/
