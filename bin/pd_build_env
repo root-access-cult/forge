@@ -15,8 +15,15 @@ forge_require_safe_path "$PROJECT_DIR" || fatal "percorso progetto non supportat
 PROJECT_NAME="${PROJECT_DIR##*/}"
 forge_image_project "$PROJECT_NAME" || fatal "nome progetto non valido"
 
-[ -f "$PROJECT_DIR/Containerfile" ] || fatal "Containerfile del progetto non trovato in $PROJECT_DIR"
-[ -f "$PROJECT_DIR/.forge_target" ] || fatal ".forge_target mancante: esegui forge_new o rigenera il progetto"
+if [ ! -f "$PROJECT_DIR/Containerfile" ] || [ ! -f "$PROJECT_DIR/.forge_target" ]; then
+    if [ -n "${FORGE_NO_AUTO_ADOPT:-}" ]; then
+        [ -f "$PROJECT_DIR/Containerfile" ] || fatal "Containerfile mancante"
+        [ -f "$PROJECT_DIR/.forge_target" ] || fatal ".forge_target mancante"
+    else
+        info "Progetto non inizializzato, eseguo forge_adopt..."
+        "$FORGE_ROOT/bin/forge_adopt" "$PROJECT_DIR" || fatal "auto-adopt fallito"
+    fi
+fi
 
 TARGET_ARCH=$(head -n 1 "$PROJECT_DIR/.forge_target" 2>/dev/null)
 TARGET_ARCH=$(forge_trim "$TARGET_ARCH")
@@ -29,7 +36,27 @@ IMAGE_TAG="${FORGE_REGISTRY_NS:-localhost}/${FORGE_IMAGE_PREFIX:-forge-env}-${IM
 
 info "Costruzione ambiente minimo per $PROJECT_NAME: $IMAGE_TAG..."
 
-if ( cd -- "$PROJECT_DIR" && podman build --network host -t "$IMAGE_TAG" -f Containerfile . ); then
+# passa T_APT solo se non vuoto — altrimenti lascia vincere il default del Containerfile
+if [ -n "${T_APT:-}" ]; then
+    if ( cd -- "$PROJECT_DIR" && podman build --network host \
+        -t "$IMAGE_TAG" \
+        --build-arg "T_APT=$T_APT" \
+        -f Containerfile . ); then
+    _build_ok=1
+else
+    _build_ok=0
+    fi
+else
+    if ( cd -- "$PROJECT_DIR" && podman build --network host \
+        -t "$IMAGE_TAG" \
+        -f Containerfile . ); then
+    _build_ok=1
+else
+    _build_ok=0
+    fi
+fi
+
+if [ "$_build_ok" -eq 1 ]; then
     mkdir -p "$PROJECT_DIR/.forge" 2>/dev/null || true
     printf '%s\n' "$IMAGE_TAG" > "$PROJECT_DIR/.forge/image_tag" 2>/dev/null || true
 

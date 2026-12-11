@@ -252,19 +252,21 @@ fi
 _fence_context() {
     _fc_target=$1
 
-    [ -n "${FORGE_ROOT:-}" ] || return 1
+    # progetto Forge valido (ha marker) → forgiabile ovunque
+    if [ -f "$_fc_target/.forge_target" ]; then
+        return 0
+    fi
 
-    _fc_root=${FORGE_ROOT%/}
+    # compat: sotto FORGE_ROOT
+    if [ -n "${FORGE_ROOT:-}" ]; then
+        _fc_root=${FORGE_ROOT%/}
+        case "$_fc_target" in
+            "$_fc_root"|"$_fc_root"/*) return 0 ;;
+        esac
+    fi
 
-    case "$_fc_target" in
-        "$_fc_root"|$_fc_root/*)
-            return 0
-            ;;
-        *)
-            printf '[-] FATAL: Directory \"%s\" fuori dal Forge Root (%s).\n' "$_fc_target" "$FORGE_ROOT" >&2
-            return 1
-            ;;
-    esac
+    printf '[-] FATAL: "%s" non è un progetto Forge (manca .forge_target).\n' "$_fc_target" >&2
+    return 1
 }
 
 _fence_storage() {
