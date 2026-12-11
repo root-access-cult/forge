@@ -1,0 +1,237 @@
+#!/bin/sh
+# ==============================================================================
+# forge_adopt — adotta una directory esistente come progetto Forge.
+# Non tocca il codice esistente; scrive solo i file di scaffolding mancanti.
+# Uso: forge_adopt [<dir>|<arch>] [<arch>|<mode>] [<mode>]
+# ==============================================================================
+. "${HOME}/.config/forge/bootstrap.snippet"
+
+require_cmd cp find sed chmod
+
+# --- risoluzione posizionale tollerante -------------------------------------
+if [ -n "${1:-}" ] && [ -d "$1" ]; then
+    ABS_DIR="$1"; ARCH_ARG="${2:-}"; MODE_ARG="${3:-}"
+else
+    ABS_DIR="$PWD"; ARCH_ARG="${1:-}"; MODE_ARG="${2:-}"
+fi
+
+forge_normalize_dir "$ABS_DIR" || fatal "directory non valida"
+ABS_DIR="$NORMALIZED_DIR"
+forge_require_safe_path "$ABS_DIR" || fatal "percorso non supportato"
+
+# --- arch: argomento > .forge_target > autodetect ---------------------------
+ARCH="$ARCH_ARG"
+if [ -z "$ARCH" ] && [ -f "$ABS_DIR/.forge_target" ]; then
+    ARCH=$(forge_trim "$(head -n 1 "$ABS_DIR/.forge_target")")
+fi
+if [ -z "$ARCH" ]; then
+    for _cmk in "$ABS_DIR/CMakeLists.txt" "$ABS_DIR/src/CMakeLists.txt"; do
+        [ -f "$_cmk" ] || continue
+        _board=$(sed -n 's/.*set[[:space:]]*([[:space:]]*PICO_BOARD[[:space:]]\+"\{0,1\}\([^")]*\).*/\1/p' "$_cmk" | head -n1)
+        case "$_board" in
+            pico2|pico2_w) ARCH=rp2350; break ;;
+            pico|pico_w)   ARCH=rp2040; break ;;
+        esac
+        _plat=$(sed -n 's/.*set[[:space:]]*([[:space:]]*PICO_PLATFORM[[:space:]]\+"\{0,1\}\([^")]*\).*/\1/p' "$_cmk" | head -n1)
+        case "$_plat" in
+            rp2350*) ARCH=rp2350; break ;;
+            rp2040*) ARCH=rp2040; break ;;
+        esac
+        if grep -q 'pico_sdk_init' "$_cmk" 2>/dev/null; then
+            ARCH=rp2350; warn "PICO_BOARD non rilevato, assumo $ARCH"; break
+        fi
+    done
+fi
+[ -n "$ARCH" ] || fatal "architettura non determinabile: passala come argomento"
+forge_require_arch "$ARCH" || fatal "architettura '$ARCH' non valida"
+forge_load_target "$ARCH" || fatal "target '$ARCH' non configurato"
+
+# --- mode: argomento > autodetect (asm > cpp > c) ---------------------------
+MODE="$MODE_ARG"
+if [ -z "$MODE" ]; then
+    for _d in "$ABS_DIR/src" "$ABS_DIR"; do
+        [ -d "$_d" ] || continue
+        find "$_d" -maxdepth 1 -type f \( -name '*.S' -o -name '*.s' -o -name '*.asm' \) | grep -q . \
+            && { MODE=asm; break; }
+    done
+fi
+if [ -z "$MODE" ]; then
+    for _d in "$ABS_DIR/src" "$ABS_DIR"; do
+        [ -d "$_d" ] || continue
+        find "$_d" -maxdepth 1 -type f \( -name '*.cpp' -o -name '*.cc' -o -name '*.cxx' \) | grep -q . \
+            && { MODE=cpp; break; }
+    done
+fi
+[ -n "$MODE" ] || MODE=c
+case "$MODE" in
+    ''|*[!A-Za-z0-9._-]*) fatal "modalità '$MODE' non valida" ;;
+esac
+
+PROJ_NAME="${ABS_DIR##*/}"
+forge_image_project "$PROJ_NAME" || fatal "il nome '$PROJ_NAME' non è valido come progetto Forge"
+IMAGE_TARGET=$(forge_lower "$ARCH")
+
+info "Adozione '$PROJ_NAME' [$ARCH | $MODE]"
+
+# --- 1. starter file dal template (SOLO se src/ è vuota) --------------------
+_has_user_src=0
+if [ -d "$ABS_DIR/src" ]; then
+    for _ext in c cpp cc cxx S s asm; do
+        find "$ABS_DIR/src" -maxdepth 1 -name "*.$_ext" -type f 2>/dev/null | grep -q . \
+            && { _has_user_src=1; break; }
+    done
+fi
+if [ "$_has_user_src" -eq 0 ]; then
+    TPL_ROOT="$FORGE_TEMPLATE_ROOT"
+    TARGET_TPL="$TPL_ROOT/$ARCH/$MODE"
+    FALLBACK_TPL="$TPL_ROOT/$T_TPL_BASE/$MODE"
+    if [ -d "$TARGET_TPL" ]; then
+        ACTIVE_TPL="$TARGET_TPL"
+    elif [ -d "$FALLBACK_TPL" ]; then
+        ACTIVE_TPL="$FALLBACK_TPL"
+    else
+        ACTIVE_TPL=""
+    fi
+    if [ -n "$ACTIVE_TPL" ]; then
+        info "  copia starter da $ACTIVE_TPL"
+        ( cd "$ACTIVE_TPL" && find . -type f | while IFS= read -r _rel; do
+              _rel=${_rel#./}
+              _dst="$ABS_DIR/$_rel"
+              if [ -e "$_dst" ]; then
+                  info "    skip (esiste): $_rel"
+                  continue
+              fi
+              mkdir -p "$(dirname "$_dst")"
+              cp -P -- "$_rel" "$_dst" || exit 1
+              info "    + $_rel"
+          done
+        ) || warn "copia starter parziale"
+    fi
+else
+    info "  src/ contiene già sorgenti utente, starter non copiato"
+fi
+
+# --- 2. dirs standard -------------------------------------------------------
+mkdir -p "$ABS_DIR/src" "$ABS_DIR/artifacts" "$ABS_DIR/out" \
+         "$ABS_DIR/.cache/$IMAGE_TARGET" "$ABS_DIR/.forge" \
+    || fatal "mkdir fallita"
+
+# --- 3. default T_APT per arch ---------------------------------------------
+case "$ARCH" in
+    rp2040|rp2350)
+        _default_apt="cmake ninja-build build-essential git gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib"
+        ;;
+    arm64)
+        _default_apt="cmake ninja-build build-essential git gcc-aarch64-linux-gnu"
+        ;;
+    arm32)
+        _default_apt="cmake ninja-build build-essential git gcc-arm-linux-gnueabihf"
+        ;;
+    riscv64)
+        _default_apt="cmake ninja-build build-essential git gcc-riscv64-linux-gnu"
+        ;;
+    *)
+        _default_apt="cmake ninja-build build-essential git gcc"
+        ;;
+esac
+
+# --- 4. Containerfile (sempre generato se assente) --------------------------
+if [ ! -f "$ABS_DIR/Containerfile" ]; then
+    cat > "$ABS_DIR/Containerfile" <<EOF
+FROM ${BASE_IMAGE:-${FORGE_REGISTRY_NS:-localhost}/base-debian-forge:${FORGE_TAG_DEFAULT:-latest}}
+ARG T_APT="$_default_apt"
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && \\
+    apt-get install -y --no-install-recommends \$T_APT && \\
+    rm -rf /var/lib/apt/lists/*
+WORKDIR /workspace
+EOF
+    info "  + Containerfile (T_APT=$_default_apt)"
+fi
+
+# --- 5. CMakeLists.txt (se manca sia in root che in src) --------------------
+_cmk_root="$ABS_DIR/CMakeLists.txt"
+_cmk_src="$ABS_DIR/src/CMakeLists.txt"
+if [ ! -f "$_cmk_root" ] && [ ! -f "$_cmk_src" ]; then
+    case "$ARCH" in
+        rp2040)
+            cat > "$_cmk_root" <<EOF
+cmake_minimum_required(VERSION 3.13)
+set(PICO_BOARD pico)
+set(PICO_PLATFORM rp2040)
+include(\$ENV{PICO_SDK_PATH}/external/pico_sdk_import.cmake)
+project($PROJ_NAME C CXX ASM)
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_CXX_STANDARD 17)
+pico_sdk_init()
+add_executable($PROJ_NAME src/main.c)
+target_link_libraries($PROJ_NAME pico_stdlib)
+pico_enable_stdio_usb($PROJ_NAME 1)
+pico_enable_stdio_uart($PROJ_NAME 1)
+pico_add_extra_outputs($PROJ_NAME)
+EOF
+            info "  + CMakeLists.txt (rp2040)"
+            ;;
+        rp2350)
+            cat > "$_cmk_root" <<EOF
+cmake_minimum_required(VERSION 3.13)
+set(PICO_BOARD pico2)
+set(PICO_PLATFORM rp2350-arm-s)
+include(\$ENV{PICO_SDK_PATH}/external/pico_sdk_import.cmake)
+project($PROJ_NAME C CXX ASM)
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_CXX_STANDARD 17)
+pico_sdk_init()
+add_executable($PROJ_NAME src/main.c)
+target_link_libraries($PROJ_NAME pico_stdlib)
+pico_enable_stdio_usb($PROJ_NAME 1)
+pico_enable_stdio_uart($PROJ_NAME 1)
+pico_add_extra_outputs($PROJ_NAME)
+EOF
+            info "  + CMakeLists.txt (rp2350)"
+            ;;
+        x86_64|arm64|arm32|riscv64)
+            cat > "$_cmk_root" <<EOF
+cmake_minimum_required(VERSION 3.13)
+project($PROJ_NAME C)
+set(CMAKE_C_STANDARD 11)
+add_executable($PROJ_NAME src/main.c)
+EOF
+            info "  + CMakeLists.txt ($ARCH)"
+            ;;
+        *)
+            warn "  nessun CMakeLists template per arch '$ARCH': crealo tu"
+            ;;
+    esac
+fi
+
+# --- 6. marker .forge_target ------------------------------------------------
+printf '%s\n' "$ARCH" > "$ABS_DIR/.forge_target" || fatal "scrittura .forge_target fallita"
+info "  + .forge_target ($ARCH)"
+
+# --- 7. .containerignore ----------------------------------------------------
+if [ ! -f "$ABS_DIR/.containerignore" ]; then
+    printf 'artifacts/\nout/\n.cache/\n.forge/\n.git/\n' > "$ABS_DIR/.containerignore"
+    info "  + .containerignore"
+fi
+
+# --- 8. build.sh chmod + placeholder ----------------------------------------
+if [ -f "$ABS_DIR/src/build.sh" ]; then
+    chmod +x "$ABS_DIR/src/build.sh"
+    sed -i "s|@PROJ_NAME@|$PROJ_NAME|g; s|@TARGET_ARCH@|$ARCH|g" "$ABS_DIR/src/build.sh"
+    info "  ~ src/build.sh (chmod +x)"
+fi
+
+# --- 9. pulizia marker obsoleti ---------------------------------------------
+rm -f "$ABS_DIR/.forge_artifact" "$ABS_DIR/.forge/image_tag" 2>/dev/null
+
+# --- 10. riepilogo ----------------------------------------------------------
+if [ -f "$_cmk_root" ] || [ -f "$_cmk_src" ]; then
+    BUILD_SYS="cmake"
+elif [ -f "$ABS_DIR/src/build.sh" ]; then
+    BUILD_SYS="shell"
+else
+    BUILD_SYS="nessuno"
+fi
+
+ok "Adozione completata in $ABS_DIR  [$ARCH | $MODE | build=$BUILD_SYS]"
